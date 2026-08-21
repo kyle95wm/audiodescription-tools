@@ -6,7 +6,7 @@ fi
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.9.1"
+SCRIPT_VERSION="1.9.3"
 # Set this to your raw GitHub script URL if you want a fixed update source.
 # Example: https://raw.githubusercontent.com/owner/repo/main/cmp_video_v2.sh
 DEFAULT_UPDATE_URL="https://raw.githubusercontent.com/kyle95wm/audiodescription-tools/refs/heads/main/audio_video_tools/cmp_video_v2.sh"
@@ -56,6 +56,10 @@ SAVED_NO_PROXY_APPEND=0
 SAVED_PRESERVE_CONTAINER=0
 SAVED_AUTO_CONFIRM=0
 SAVED_DELETE_ORIGINAL=0
+PICKED_AUDIO_STREAM=1
+PICKED_AUDIO_CHANNELS=2
+PICKED_AUDIO_CODEC="unknown"
+PICKED_AUDIO_COPY=0
 
 is_bool_setting() {
   case "$1" in
@@ -1290,26 +1294,85 @@ paths_are_same_file() {
 pick_audio_stream() {
   local input="$1"
 
-  local rows
+  local rows stereo_rows stereo_count chosen reply selection row_number
   rows="$(ffprobe -v error -select_streams a \
-    -show_entries stream=index,channels:stream_tags=language \
+    -show_entries stream=index,codec_name,channels:stream_tags=language,title \
     -of csv=p=0 "$input" 2>/dev/null || true)"
 
   if [ -z "$rows" ]; then
-    echo "1 2"
+    PICKED_AUDIO_STREAM=1
+    PICKED_AUDIO_CHANNELS=2
+    PICKED_AUDIO_CODEC="unknown"
+    PICKED_AUDIO_COPY=0
     return
   fi
 
-  local chosen
-  chosen="$(echo "$rows" | awk -F',' 'tolower($3)=="eng" {print; exit}')"
+  if [ "$ORIGINAL_QUALITY" -eq 0 ]; then
+    # Commentary tracks are often stereo too, so do not treat a clearly
+    # labelled commentary stream as a candidate for the main proxy mix.
+    stereo_rows="$(echo "$rows" | awk -F',' '
+      tolower($2)=="aac" && $3==2 &&
+      tolower($0) !~ /commentary|comment track/ {print}
+    ')"
+    stereo_count="$(echo "$stereo_rows" | awk 'NF {count++} END {print count+0}')"
+
+    # In guided mode, ask when metadata leaves more than one plausible main
+    # stereo track. Write the menu directly to the terminal so this function's
+    # stdout remains machine-readable by its caller.
+    if [ "$INTERACTIVE_MODE" -eq 1 ] && [ "$stereo_count" -gt 1 ]; then
+      echo
+      echo "Multiple AAC stereo tracks found in $(basename "$input"):"
+      row_number=0
+      while IFS= read -r chosen; do
+        [ -n "$chosen" ] || continue
+        row_number=$((row_number + 1))
+        echo "$chosen" | awk -F',' -v number="$row_number" '{
+          title=$5
+          for (i=6; i<=NF; i++) title=title "," $i
+          if (title=="") title="untitled"
+          language=$4
+          if (language=="") language="unknown language"
+          printf "  %d) stream 0:%s — %s, %s\n", number, $1, language, title
+        }'
+      done <<< "$stereo_rows"
+      printf "Choose audio track [1]: "
+
+      if ! read -r reply; then
+        reply=""
+      fi
+      selection="${reply:-1}"
+      if ! [[ "$selection" =~ ^[0-9]+$ ]] || [ "$selection" -lt 1 ] || [ "$selection" -gt "$stereo_count" ]; then
+        echo "Invalid choice; using track 1."
+        selection=1
+      fi
+      chosen="$(echo "$stereo_rows" | awk -v wanted="$selection" 'NF {count++} count==wanted {print; exit}')"
+    elif [ "$INTERACTIVE_MODE" -eq 1 ] && [ "$stereo_count" -eq 1 ]; then
+      chosen="$stereo_rows"
+    else
+      # Unattended runs preserve the existing language preference and never
+      # block waiting for a per-file answer.
+      chosen="$(echo "$stereo_rows" | awk -F',' '
+        tolower($4)=="eng" || tolower($4)=="en" {print; exit}
+      ')"
+    fi
+
+    if [ -n "$chosen" ]; then
+      read -r PICKED_AUDIO_STREAM PICKED_AUDIO_CHANNELS PICKED_AUDIO_CODEC PICKED_AUDIO_COPY \
+        < <(echo "$chosen" | awk -F',' '{print $1, $3, $2, 1}')
+      return
+    fi
+  fi
+
+  chosen="$(echo "$rows" | awk -F',' 'tolower($4)=="eng" {print; exit}')"
   if [ -z "$chosen" ]; then
-    chosen="$(echo "$rows" | awk -F',' 'tolower($3)=="en" {print; exit}')"
+    chosen="$(echo "$rows" | awk -F',' 'tolower($4)=="en" {print; exit}')"
   fi
   if [ -z "$chosen" ]; then
     chosen="$(echo "$rows" | head -n 1)"
   fi
 
-  echo "$chosen" | awk -F',' '{print $1, $2}'
+  read -r PICKED_AUDIO_STREAM PICKED_AUDIO_CHANNELS PICKED_AUDIO_CODEC PICKED_AUDIO_COPY \
+    < <(echo "$chosen" | awk -F',' '{print $1, $3, $2, 0}')
 }
 
 has_audio_stream() {
@@ -1523,7 +1586,7 @@ print_preflight_summary() {
   echo "--------"
   echo "Mode: $(describe_mode)"
   echo "Video: $(describe_video_settings)"
-  echo "Audio: AAC 128k stereo"
+  echo "Audio: copy existing English AAC stereo when available; otherwise AAC 128k stereo"
   echo "Verification: $VERIFY_MODE"
   echo "SMPTE overlay: $(yes_no "$ENABLE_SMPTE")"
   echo "Preserve container: $(yes_no "$PRESERVE_CONTAINER")"
@@ -1664,7 +1727,7 @@ compress_file() {
 
   local output_file encode_output replace_in_place=0
   local output_filename output_base output_ext
-  local a_stream ch
+  local a_stream ch audio_codec copy_audio
   local vf_filter="" fps drawtext_filter
   local error_log file_started
   local pipeline_status=()
@@ -1702,7 +1765,11 @@ compress_file() {
   encode_output="$(dirname "$output_file")/.${output_base}.cmp_video_tmp.$$${output_ext}"
   CURRENT_TEMP_FILE="$encode_output"
 
-  read -r a_stream ch < <(pick_audio_stream "$input_file")
+  pick_audio_stream "$input_file"
+  a_stream="$PICKED_AUDIO_STREAM"
+  ch="$PICKED_AUDIO_CHANNELS"
+  audio_codec="$PICKED_AUDIO_CODEC"
+  copy_audio="$PICKED_AUDIO_COPY"
 
   if [ "$ORIGINAL_QUALITY" -eq 1 ]; then
     vf_filter=""
@@ -1731,6 +1798,9 @@ compress_file() {
   if [ "$ORIGINAL_QUALITY" -eq 1 ]; then
     audio_args=( -c:a aac -b:a 192k )
     video_args=( -c:v libx264 -crf 14 -preset slow -fps_mode passthrough )
+  elif [ "${copy_audio:-0}" -eq 1 ]; then
+    audio_args=( -c:a copy )
+    video_args=( -c:v libx264 -crf 20 -preset medium -pix_fmt yuv420p -fps_mode passthrough )
   else
     if [ "${ch:-2}" -ge 6 ]; then
       audio_args=(
@@ -1746,6 +1816,8 @@ compress_file() {
 
   if [ "$ORIGINAL_QUALITY" -eq 1 ]; then
     echo "Creating original-quality encode (audio stream 0:${a_stream}): $input_file → $output_file"
+  elif [ "${copy_audio:-0}" -eq 1 ]; then
+    echo "Creating ${HEIGHT}p proxy (copying ${ch}ch ${audio_codec} stream 0:${a_stream}): $input_file → $output_file"
   else
     echo "Creating ${HEIGHT}p proxy (${ch}ch, audio stream 0:${a_stream}): $input_file → $output_file"
   fi
