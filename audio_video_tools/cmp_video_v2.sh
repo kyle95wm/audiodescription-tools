@@ -6,7 +6,7 @@ fi
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.9.0"
+SCRIPT_VERSION="1.9.1"
 # Set this to your raw GitHub script URL if you want a fixed update source.
 # Example: https://raw.githubusercontent.com/owner/repo/main/cmp_video_v2.sh
 DEFAULT_UPDATE_URL="https://raw.githubusercontent.com/kyle95wm/audiodescription-tools/refs/heads/main/audio_video_tools/cmp_video_v2.sh"
@@ -1707,7 +1707,10 @@ compress_file() {
   if [ "$ORIGINAL_QUALITY" -eq 1 ]; then
     vf_filter=""
   else
-    vf_filter="scale=-1:${HEIGHT}"
+    # Keep the aspect ratio while forcing an even width. yuv420p/libx264
+    # cannot encode odd frame dimensions (for example, 1920x810 scaled to
+    # 720p would otherwise be rounded to 1707x720).
+    vf_filter="scale=-2:${HEIGHT}"
   fi
 
   if [ "$ENABLE_SMPTE" -eq 1 ]; then
