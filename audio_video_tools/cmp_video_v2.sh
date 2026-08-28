@@ -6,7 +6,7 @@ fi
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.9.3"
+SCRIPT_VERSION="1.9.4"
 # Set this to your raw GitHub script URL if you want a fixed update source.
 # Example: https://raw.githubusercontent.com/owner/repo/main/cmp_video_v2.sh
 DEFAULT_UPDATE_URL="https://raw.githubusercontent.com/kyle95wm/audiodescription-tools/refs/heads/main/audio_video_tools/cmp_video_v2.sh"
@@ -1804,7 +1804,12 @@ compress_file() {
   else
     if [ "${ch:-2}" -ge 6 ]; then
       audio_args=(
-        -filter:a "pan=stereo|FL=0.707*FL+0.707*FC+0.707*BL+0.707*SL+0.5*LFE|FR=0.707*FR+0.707*FC+0.707*BR+0.707*SR+0.5*LFE"
+        # ITU-style Lo/Ro fold-down: keep the front pair at unity, mix centre
+        # and surrounds at -3 dB, and retain LFE at -6 dB. The look-ahead
+        # limiter leaves 1 dB of headroom for AAC and prevents summed channels
+        # from clipping. Disable alimiter's automatic make-up gain so quiet
+        # material is not unnecessarily boosted.
+        -filter:a "pan=stereo|FL=FL+0.707*FC+0.707*BL+0.707*SL+0.5*LFE|FR=FR+0.707*FC+0.707*BR+0.707*SR+0.5*LFE,alimiter=limit=0.891:attack=5:release=100:level=false:latency=true"
         -ac 2
       )
     else
