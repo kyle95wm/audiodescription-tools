@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 
+import argparse
 import subprocess
 import os
 import sys
 import urllib.request
 from pathlib import Path
 
-def generate_youtube_info(title_line, subtitle_line, footer_line):
+def generate_youtube_info(title_line, subtitle_line, footer_line, sample=None):
     clean_title = subtitle_line.strip()
+    if sample:
+        sync_note = f"\n🔉 The first {SAMPLE_SECONDS} seconds include a quiet sample of the original audio so you can line up your copy with the narration.\n"
+        audio_disclaimer = f"No video is included, and original audio is limited to a brief {SAMPLE_SECONDS}-second sync reference"
+    else:
+        sync_note = ""
+        audio_disclaimer = "No video or original audio is included"
     print("\n======================")
     print(f"Title:\nIsolated Audio Description Track – {clean_title}\n")
 
@@ -18,12 +25,12 @@ def generate_youtube_info(title_line, subtitle_line, footer_line):
 🕒 This AD track is synced to a common version of the film or episode (check runtime if needed).
 
 🎬 To use: Press play on this track at the same time as your copy. It's designed for smooth sync from the start—no adjustments necessary if your version matches the runtime.
-
+{sync_note}
 🗣️ This track contains only the AD narration. Use it alongside your own copy for an accessible viewing experience.
 
 ---
 
-❗ This video is not affiliated with the rights holders or distributors. No video or original audio is included—this is an accessibility resource only.
+❗ This video is not affiliated with the rights holders or distributors. {audio_disclaimer}—this is an accessibility resource only.
 
 🎙️ Narrated and produced by:Kyle Warwick-Mathieu]
 🎧 Mixed for headphone playback
@@ -39,20 +46,42 @@ def generate_youtube_info(title_line, subtitle_line, footer_line):
     print(f"audio description, {clean_title.lower()}, described video, accessibility, ad narration, ad track, blind audio, accessible cinema, isolated audio description")
     print("======================\n")
 
-def generate_video(audio_file, title_line, subtitle_line, footer_line, output_file):
+SAMPLE_SECONDS = 15
+SAMPLE_GAIN_DB = -20
+
+def generate_video(audio_file, title_line, subtitle_line, footer_line, output_file, image=None, sample=None):
     subtitle_line = subtitle_line.replace("'", "\\'")
     footer_line = footer_line.replace("'", "\\'")
     title_line = title_line.replace("'", "\\'")
 
-    cmd = [
-        "ffmpeg",
-        "-f", "lavfi",
-        "-i", "color=c=black:s=1920x1080",
-        "-i", audio_file,
-        "-vf",
-        f"drawtext=font=Arial:text='{title_line}':fontsize=48:fontcolor=white:x=(w-text_w)/2:y=400,"\
-        f"drawtext=font=Arial:text='{subtitle_line}':fontsize=36:fontcolor=white:x=(w-text_w)/2:y=500,"\
-        f"drawtext=font=Arial:text='{footer_line}':fontsize=24:fontcolor=gray:x=(w-text_w)/2:y=580",
+    cmd = ["ffmpeg"]
+    if image:
+        cmd += ["-loop", "1", "-i", str(image)]
+        video_filter = (
+            "scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+        )
+    else:
+        cmd += ["-f", "lavfi", "-i", "color=c=black:s=1920x1080"]
+        video_filter = (
+            f"drawtext=font=Arial:text='{title_line}':fontsize=48:fontcolor=white:x=(w-text_w)/2:y=400,"
+            f"drawtext=font=Arial:text='{subtitle_line}':fontsize=36:fontcolor=white:x=(w-text_w)/2:y=500,"
+            f"drawtext=font=Arial:text='{footer_line}':fontsize=24:fontcolor=gray:x=(w-text_w)/2:y=580"
+        )
+    cmd += ["-i", audio_file]
+    if sample:
+        # Play the start of the original mix quietly under the narration as a sync reference
+        cmd += [
+            "-i", str(sample),
+            "-filter_complex",
+            f"[2:a]atrim=0:{SAMPLE_SECONDS},asetpts=PTS-STARTPTS,"
+            f"volume={SAMPLE_GAIN_DB}dB,afade=t=out:st={SAMPLE_SECONDS - 1}:d=1[s];"
+            "[1:a][s]amix=inputs=2:duration=first:normalize=0[a]",
+            "-map", "0:v",
+            "-map", "[a]",
+        ]
+    cmd += [
+        "-vf", video_filter,
         "-c:v", "libx264",
         "-tune", "stillimage",
         "-c:a", "aac",
@@ -63,15 +92,15 @@ def generate_video(audio_file, title_line, subtitle_line, footer_line, output_fi
     ]
 
     subprocess.run(cmd)
-    generate_youtube_info(title_line, subtitle_line, footer_line)
+    generate_youtube_info(title_line, subtitle_line, footer_line, sample=sample)
 
-def process_directory(input_dir, title_line, footer_line, output_dir):
+def process_directory(input_dir, title_line, footer_line, output_dir, image=None, sample=None):
     for audio_path in sorted(Path(input_dir).glob("*.wav")):
         name = audio_path.stem
         subtitle_line = name.replace("_", " ")
         output_file = os.path.join(output_dir, f"{name}.mp4")
         print(f"\nProcessing: {audio_path.name} → {output_file}")
-        generate_video(str(audio_path), title_line, subtitle_line, footer_line, output_file)
+        generate_video(str(audio_path), title_line, subtitle_line, footer_line, output_file, image=image, sample=sample)
 
 def check_for_updates(script_path):
     url = "https://raw.githubusercontent.com/kyle95wm/audiodescription-tools/refs/heads/main/audio_video_tools/generate_isolated_ad_video.py"
@@ -94,18 +123,27 @@ def check_for_updates(script_path):
         print(f"Could not check for updates: {e}")
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Create an isolated audio description video.")
+    parser.add_argument("--image", type=Path, help="Use this image as the video background without text overlays.")
+    parser.add_argument("--sample", type=Path, help=f"Mix the first {SAMPLE_SECONDS} seconds of this file (e.g. the original movie audio) under the narration at {SAMPLE_GAIN_DB} dB as a sync reference.")
+    args = parser.parse_args()
+    if args.image is not None and not args.image.is_file():
+        parser.error(f"Image file not found: {args.image}")
+    if args.sample is not None and not args.sample.is_file():
+        parser.error(f"Sample file not found: {args.sample}")
+
     check_for_updates(__file__)
 
     mode = input("Run in batch mode? (y/n): ").strip().lower()
 
-    title = input("Main title (e.g. Audio Description Track): ").strip() or "Isolated Audio Description Track"
-    footer = input("Footer (e.g. Audio Only – Sync with your own copy): ").strip() or "Audio Only – Sync with your own copy"
+    title = "" if args.image else input("Main title (e.g. Audio Description Track): ").strip() or "Isolated Audio Description Track"
+    footer = "" if args.image else input("Footer (e.g. Audio Only – Sync with your own copy): ").strip() or "Audio Only – Sync with your own copy"
 
     if mode == "y":
         input_dir = input("Path to folder of audio files: ").strip()
         output_dir = input("Output folder for videos: ").strip() or "output"
         os.makedirs(output_dir, exist_ok=True)
-        process_directory(input_dir, title, footer, output_dir)
+        process_directory(input_dir, title, footer, output_dir, image=args.image, sample=args.sample)
     else:
         audio = input("Path to a single AD audio file (WAV or MP3): ").strip()
         if not os.path.isfile(audio):
@@ -114,4 +152,4 @@ if __name__ == "__main__":
 
         subtitle = input("Subtitle (e.g. Earth to Echo (2014)): ").strip() or "Unknown Title"
         output = input("Output filename (e.g. ad_video.mp4): ").strip() or "ad_video.mp4"
-        generate_video(audio, title, subtitle, footer, output)
+        generate_video(audio, title, subtitle, footer, output, image=args.image, sample=args.sample)
