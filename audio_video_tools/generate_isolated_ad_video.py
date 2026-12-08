@@ -3,11 +3,12 @@
 import argparse
 import subprocess
 import os
+import re
 import sys
 import urllib.request
 from pathlib import Path
 
-CONTACT_EMAIL = "kyle95wm@gmail.com"
+# The channel-wide disclaimer is added by YouTube's upload defaults, so it is not printed here.
 
 def get_runtime(audio_file):
     """Return the audio file's duration as H:MM:SS (or M:SS), or a placeholder if ffprobe fails."""
@@ -26,6 +27,8 @@ def get_runtime(audio_file):
 
 def generate_youtube_info(title_line, subtitle_line, footer_line, sample=None, audio_file=None):
     clean_title = subtitle_line.strip()
+    # Hashtags stop at punctuation, so keep only letters and digits (e.g. "Alien 3: The Legacy Cut" -> Alien3TheLegacyCut)
+    title_hashtag = re.sub(r"[^\w]|_", "", clean_title)
     runtime = get_runtime(audio_file) if audio_file else "[Insert Runtime Here]"
     if sample:
         sync_note = f"\n🔉 The first {SAMPLE_SECONDS} seconds include a quiet sample of the original audio so you can line up your copy with the narration.\n"
@@ -38,20 +41,17 @@ def generate_youtube_info(title_line, subtitle_line, footer_line, sample=None, a
 
     print("Description:")
     print(f"""
-🎧 Standalone Audio Description (AD) narration for *{clean_title}*, created as an independent accessibility project for blind and low-vision audiences.
+🎧 Standalone Audio Description (AD) narration for {clean_title}, created as an independent accessibility project for blind and low-vision audiences.
 
 🎬 To use: start this track at the same time as your own copy. Synced to a common version (runtime: {runtime}).
 {sync_note}
 🗣️ {audio_disclaimer}.
 
-🎙️ Written, narrated and produced by Kyle Warwick-Mathieu. Mixed for headphone playback.
+🎙️ Narrated and produced by Kyle Warwick-Mathieu. Mixed for headphone playback.
 
 📅 This track was originally recorded on [Insert Date Here]
 
----
-Disclaimer: This is a personal, non-commercial project. It is not affiliated with, endorsed by, or produced for the rights holders, distributors, or any employer, studio, or client. Rights holders with concerns can contact me at {CONTACT_EMAIL} before filing a takedown, and I'll act promptly.
-
-#AudioDescription #{clean_title.replace(' ', '')} #Accessibility #DescribedVideo #BlindCinema #ADTrack #AccessibleMedia
+#AudioDescription #{title_hashtag} #Accessibility #DescribedVideo #BlindCinema #ADTrack #AccessibleMedia
 """)
 
     print("Tags:")
