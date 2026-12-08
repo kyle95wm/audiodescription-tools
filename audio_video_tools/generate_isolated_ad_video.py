@@ -7,37 +7,49 @@ import sys
 import urllib.request
 from pathlib import Path
 
-def generate_youtube_info(title_line, subtitle_line, footer_line, sample=None):
+CONTACT_EMAIL = "kyle95wm@gmail.com"
+
+def get_runtime(audio_file):
+    """Return the audio file's duration as H:MM:SS (or M:SS), or a placeholder if ffprobe fails."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(audio_file)],
+            capture_output=True, text=True, check=True,
+        )
+        total = int(round(float(result.stdout.strip())))
+    except Exception:
+        return "[Insert Runtime Here]"
+    hours, rem = divmod(total, 3600)
+    minutes, seconds = divmod(rem, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+def generate_youtube_info(title_line, subtitle_line, footer_line, sample=None, audio_file=None):
     clean_title = subtitle_line.strip()
+    runtime = get_runtime(audio_file) if audio_file else "[Insert Runtime Here]"
     if sample:
         sync_note = f"\n🔉 The first {SAMPLE_SECONDS} seconds include a quiet sample of the original audio so you can line up your copy with the narration.\n"
-        audio_disclaimer = f"No video is included, and original audio is limited to a brief {SAMPLE_SECONDS}-second sync reference"
+        audio_disclaimer = f"AD narration only. No video is included, and original audio is limited to a brief {SAMPLE_SECONDS}-second sync reference"
     else:
         sync_note = ""
-        audio_disclaimer = "No video or original audio is included"
+        audio_disclaimer = "Contains AD narration only. No video or original audio is included"
     print("\n======================")
     print(f"Title:\nIsolated Audio Description Track – {clean_title}\n")
 
     print("Description:")
     print(f"""
-🎧 This is a standalone Audio Description (AD) track for *{clean_title}*, created to improve accessibility for blind and visually impaired audiences.
+🎧 Standalone Audio Description (AD) narration for *{clean_title}*, created as an independent accessibility project for blind and low-vision audiences.
 
-🕒 This AD track is synced to a common version of the film or episode (check runtime if needed).
-
-🎬 To use: Press play on this track at the same time as your copy. It's designed for smooth sync from the start—no adjustments necessary if your version matches the runtime.
+🎬 To use: start this track at the same time as your own copy. Synced to a common version (runtime: {runtime}).
 {sync_note}
-🗣️ This track contains only the AD narration. Use it alongside your own copy for an accessible viewing experience.
+🗣️ {audio_disclaimer}.
 
----
-
-❗ This video is not affiliated with the rights holders or distributors. {audio_disclaimer}—this is an accessibility resource only.
-
-🎙️ Narrated and produced by:Kyle Warwick-Mathieu]
-🎧 Mixed for headphone playback
+🎙️ Written, narrated and produced by Kyle Warwick-Mathieu. Mixed for headphone playback.
 
 📅 This track was originally recorded on [Insert Date Here]
 
 ---
+Disclaimer: This is a personal, non-commercial project. It is not affiliated with, endorsed by, or produced for the rights holders, distributors, or any employer, studio, or client. Rights holders with concerns can contact me at {CONTACT_EMAIL} before filing a takedown, and I'll act promptly.
 
 #AudioDescription #{clean_title.replace(' ', '')} #Accessibility #DescribedVideo #BlindCinema #ADTrack #AccessibleMedia
 """)
@@ -92,7 +104,7 @@ def generate_video(audio_file, title_line, subtitle_line, footer_line, output_fi
     ]
 
     subprocess.run(cmd)
-    generate_youtube_info(title_line, subtitle_line, footer_line, sample=sample)
+    generate_youtube_info(title_line, subtitle_line, footer_line, sample=sample, audio_file=audio_file)
 
 def process_directory(input_dir, title_line, footer_line, output_dir, image=None, sample=None):
     for audio_path in sorted(Path(input_dir).glob("*.wav")):
